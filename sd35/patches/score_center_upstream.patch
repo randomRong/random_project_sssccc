@@ -1,0 +1,177 @@
+diff --git a/scripts/train_nft_sd3.py b/scripts/train_nft_sd3.py
+index 9e5853c..53feabc 100644
+--- a/scripts/train_nft_sd3.py
++++ b/scripts/train_nft_sd3.py
+@@ -1248,8 +1248,31 @@ def main(_):
+         )
+     if cfg_mode == "cfg1_dual" and v5flow_is_enabled:
+         raise ValueError("cfg1_dual is old-centered and cannot use v5flow")
++    # --- Score centering (baselines/score_center; mode "nft" or "weighted_fm") ---
++    score_center_config = getattr(config, "score_center", None)
++    score_center_enabled = bool(
++        score_center_config is not None and bool(score_center_config.enabled)
++    )
++    constant_reward = bool(getattr(config.train, "constant_reward", False))
++    score_center_ext = None
++    if score_center_enabled:
++        from baselines.score_center import score_center as score_center_ext
++
++        if v5flow_is_enabled:
++            raise ValueError("score_center cannot be combined with v5flow")
++        if cfg_mode not in {"cfg1", "cfg4_rollout"}:
++            raise ValueError(
++                "score_center supports cfg_mode 'cfg1' or 'cfg4_rollout' only; "
++                f"got {cfg_mode!r}"
++            )
++        if not bool(config.per_prompt_stat_tracking):
++            raise ValueError("score_center requires per_prompt_stat_tracking")
++        if str(score_center_config.mode) == "nft" and hasattr(config.train, "adv_mode"):
++            raise ValueError("score_center mode 'nft' rebuilds NFT's mixing weight and does not support train.adv_mode")
+     if v5flow_is_enabled:
+         training_method = "v5flow"
++    elif score_center_enabled:
++        training_method = "score_center"
+     else:
+         training_method = "old_center"
+ 
+@@ -3177,6 +3200,10 @@ def main(_):
+         else:
+             avg_rewards_all = gathered_rewards_dict["avg"]
+             advantages = (avg_rewards_all - avg_rewards_all.mean()) / (avg_rewards_all.std() + 1e-4)
++        if constant_reward:
++            # Diagnostic (E2): keep logging the real task reward, but train on a
++            # constant reward, i.e. zero advantage for every sample.
++            advantages = np.zeros_like(np.asarray(advantages, dtype=np.float64))
+         # Distribute advantages back to processes
+         samples_per_gpu = collated_samples["timesteps"].shape[0]
+         if advantages.ndim == 1:
+@@ -3192,6 +3219,56 @@ def main(_):
+         if is_main_process(rank):
+             logger.info(f"Advantages mean: {collated_samples['advantages'].abs().mean().item()}")
+ 
++        if score_center_enabled:
++            # Global prompt bank for the conditional posterior mean m_hat(z):
++            # every rank holds all endpoints of this outer epoch (gather order =
++            # advantage order = rank-major), their weights, and the same-prompt
++            # member table.
++            sc_local_latents = collated_samples["latents_clean"].float().contiguous()
++            sc_gathered = [torch.empty_like(sc_local_latents) for _ in range(world_size)]
++            dist.all_gather(sc_gathered, sc_local_latents)
++            sc_bank_latents = torch.cat(sc_gathered, dim=0)
++            del sc_gathered
++            sc_group_index = score_center_ext.build_group_index(
++                list(prompts_all_decoded)
++            ).to(device)
++            sc_adv_all = torch.as_tensor(
++                np.asarray(advantages, dtype=np.float64).reshape(
++                    world_size * samples_per_gpu, -1
++                )[:, 0]
++            )
++            if str(score_center_config.mode) == "nft":
++                # Bank weights are NFT's own mixing weights r_j (the original
++                # normalisation and clipping); the loss uses r - m_hat_r + 1/2.
++                sc_weights_all = score_center_ext.nft_mixing_weight(
++                    sc_adv_all, adv_clip_max=float(config.train.adv_clip_max)
++                ).to(device)
++            else:
++                sc_weights_all = score_center_ext.exponential_weights(
++                    sc_adv_all,
++                    beta=float(score_center_config.weight_beta),
++                    clip=float(config.train.adv_clip_max),
++                    normalize=bool(score_center_config.normalize_weights),
++                ).to(device)
++            collated_samples["sc_global_index"] = torch.arange(
++                rank * samples_per_gpu,
++                (rank + 1) * samples_per_gpu,
++                device=device,
++                dtype=torch.long,
++            )
++            if is_main_process(rank):
++                sc_group_sizes = (sc_group_index >= 0).sum(dim=1).float()
++                logger.info(
++                    "score_center bank: N=%d, group size min/mean/max=%d/%.1f/%d, "
++                    "W min/max=%.3f/%.3f",
++                    sc_bank_latents.shape[0],
++                    int(sc_group_sizes.min()),
++                    float(sc_group_sizes.mean()),
++                    int(sc_group_sizes.max()),
++                    float(sc_weights_all.min()),
++                    float(sc_weights_all.max()),
++                )
++
+         del collated_samples["rewards"]
+         del collated_samples["prompt_ids"]
+ 
+@@ -3964,8 +4041,70 @@ def main(_):
+                             unconditional_negative_loss.mean().detach()
+                         )
+ 
+-                    ori_policy_loss = r * positive_loss / config.beta + (1.0 - r) * negative_loss / config.beta
+-                    policy_loss = (ori_policy_loss * config.train.adv_clip_max).mean()
++                    if score_center_enabled:
++                        sc_index = train_sample_batch["sc_global_index"]
++                        sc_members = sc_group_index[sc_index]
++                        sc_mask = sc_members >= 0
++                        sc_safe = sc_members.clamp_min(0)
++                        if score_center_config.alpha is not None:
++                            sc_temperature = score_center_ext.temperature_from_alpha(
++                                float(score_center_config.alpha), xt
++                            )
++                        else:
++                            sc_temperature = float(score_center_config.temperature)
++                        sc_rho, sc_ess = score_center_ext.posterior_responsibilities(
++                            xt,
++                            t,
++                            sc_bank_latents[sc_safe],
++                            sc_mask,
++                            temperature=sc_temperature,
++                        )
++                        if str(score_center_config.mode) == "nft":
++                            # Centered advantage: A -> A - m_hat(z) in both
++                            # NFT coefficients, i.e. r -> r - m_hat_r(z) + 1/2.
++                            sc_weight_i = r.float()
++                            r_centered, sc_m_hat = score_center_ext.centered_nft_mixing_weight(
++                                r, sc_rho, sc_weights_all[sc_safe]
++                            )
++                            ori_policy_loss = (
++                                r_centered * positive_loss / config.beta
++                                + (1.0 - r_centered) * negative_loss / config.beta
++                            )
++                            policy_loss = (ori_policy_loss * config.train.adv_clip_max).mean()
++                        else:
++                            sc_weight_i = sc_weights_all[sc_index]
++                            sc_m_hat = score_center_ext.posterior_mean_weight(
++                                sc_rho, sc_weights_all[sc_safe]
++                            )
++                            sc_out = score_center_ext.score_center_loss(
++                                prediction=forward_prediction,
++                                reference=old_prediction,
++                                target_velocity=target_velocity,
++                                weight=sc_weight_i,
++                                m_hat=sc_m_hat,
++                                t=t,
++                                centering=bool(score_center_config.centering),
++                                regularizer=bool(score_center_config.regularizer),
++                                time_weight=str(score_center_config.time_weight),
++                                loss_scale=float(score_center_config.loss_scale),
++                            )
++                            ori_policy_loss = sc_out.per_example
++                            policy_loss = ori_policy_loss.mean()
++                            loss_terms["sc_coef_quadratic_mean"] = (
++                                sc_out.coef_quadratic.float().mean()
++                            )
++                        loss_terms["sc_weight_mean"] = sc_weight_i.float().mean().detach()
++                        loss_terms["sc_m_hat_mean"] = sc_m_hat.float().mean().detach()
++                        loss_terms["sc_centered_weight_abs_mean"] = (
++                            (sc_weight_i - sc_m_hat).abs().float().mean().detach()
++                        )
++                        for sc_key, sc_value in score_center_ext.ess_diagnostics(
++                            sc_ess, t, sc_mask.sum(dim=1)
++                        ).items():
++                            loss_terms[sc_key] = sc_value.float().detach().to(device)
++                    else:
++                        ori_policy_loss = r * positive_loss / config.beta + (1.0 - r) * negative_loss / config.beta
++                        policy_loss = (ori_policy_loss * config.train.adv_clip_max).mean()
+ 
+                     loss_terms["policy_loss"] = policy_loss.detach()
+                     loss_terms["unweighted_policy_loss"] = ori_policy_loss.mean().detach()
