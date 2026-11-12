@@ -1,8 +1,8 @@
 diff --git a/scripts/train_nft_sd3.py b/scripts/train_nft_sd3.py
-index 9e5853c..351bf46 100644
+index 9e5853c..1d992b6 100644
 --- a/scripts/train_nft_sd3.py
 +++ b/scripts/train_nft_sd3.py
-@@ -1248,8 +1248,31 @@ def main(_):
+@@ -1248,8 +1248,35 @@ def main(_):
          )
      if cfg_mode == "cfg1_dual" and v5flow_is_enabled:
          raise ValueError("cfg1_dual is old-centered and cannot use v5flow")
@@ -25,7 +25,11 @@ index 9e5853c..351bf46 100644
 +            )
 +        if not bool(config.per_prompt_stat_tracking):
 +            raise ValueError("score_center requires per_prompt_stat_tracking")
-+        if str(score_center_config.mode) == "nft" and hasattr(config.train, "adv_mode"):
++        # The base config sets train.adv_mode = "all" (no change to the advantage); the other
++        # modes rewrite the advantage, which the bank weights below would not follow.
++        if str(score_center_config.mode) == "nft" and getattr(config.train, "adv_mode", "all") in {
++            "positive_only", "negative_only", "one_only", "binary"
++        }:
 +            raise ValueError("score_center mode 'nft' rebuilds NFT's mixing weight and does not support train.adv_mode")
      if v5flow_is_enabled:
          training_method = "v5flow"
@@ -34,7 +38,7 @@ index 9e5853c..351bf46 100644
      else:
          training_method = "old_center"
  
-@@ -3177,6 +3200,10 @@ def main(_):
+@@ -3177,6 +3204,10 @@ def main(_):
          else:
              avg_rewards_all = gathered_rewards_dict["avg"]
              advantages = (avg_rewards_all - avg_rewards_all.mean()) / (avg_rewards_all.std() + 1e-4)
@@ -45,7 +49,7 @@ index 9e5853c..351bf46 100644
          # Distribute advantages back to processes
          samples_per_gpu = collated_samples["timesteps"].shape[0]
          if advantages.ndim == 1:
-@@ -3192,6 +3219,56 @@ def main(_):
+@@ -3192,6 +3223,56 @@ def main(_):
          if is_main_process(rank):
              logger.info(f"Advantages mean: {collated_samples['advantages'].abs().mean().item()}")
  
@@ -102,7 +106,7 @@ index 9e5853c..351bf46 100644
          del collated_samples["rewards"]
          del collated_samples["prompt_ids"]
  
-@@ -3964,8 +4041,75 @@ def main(_):
+@@ -3964,8 +4045,75 @@ def main(_):
                              unconditional_negative_loss.mean().detach()
                          )
  
