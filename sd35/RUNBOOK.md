@@ -72,6 +72,10 @@ Rough times on 4×H100 (A100: ×1.7–2):
 | Q11 | `curve_ocr_nft_sc_cfg4`, `curve_pickscore_nft_sc_cfg4` | 14 + 7 h |
 
 `*_nft_sc_*` = the NFT config with `score_center: {enabled: true, mode: nft, alpha: 0.1}`.
+
+Short five-step runs (100 updates, about 7–10 h each on 4×A100):
+`curve_geneval5u100_{nft_cfg4, nft_sc_cfg4, guidancenft_cfg4, analytic_cfg4, nft_cfg1}` and
+`curve_geneval5u100_nft_sc_{a0p01, a1}_cfg4` (alpha = 0.01 and 1).
 The `full_*`, `small_*`, `const_*`, `*_sc_cfg*` and `*_wfm_*` configs are not part of these runs.
 
 ```bash
@@ -98,6 +102,8 @@ Each run directory `$GUIDANCENFT_ASSETS/runs/diffusion_nft_sd35_v5/<config>-<tim
 
 Summary: `python analysis/efficiency.py <run dirs...> --json eff.json --curve-dir eff_curves`
 (per-update time median and IQR by phase, wall-clock and GPU hours, peak memory, reward vs. time).
+For `mode: nft` runs, `python analysis/centering_diagnostics.py <run dir>` prints, per noise level,
+the posterior ESS and how closely the centered advantage follows a pure time weighting (slope `g`, `cos2`).
 To share results, the small files are enough: `scalars.jsonl`, `launch.jsonl`, `memory/`,
 `gpu_monitor.csv` per run, and `eff.json`.
 

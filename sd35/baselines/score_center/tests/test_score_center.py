@@ -198,6 +198,28 @@ class NftModeTest(unittest.TestCase):
         self.assertTrue(torch.allclose(rho[0], torch.softmax(-sq / (2 * 0.1 * 16 * 0.49), 0), atol=1e-8))
 
 
+class CenteringDiagnosticsTest(unittest.TestCase):
+    def test_pure_time_weighting_gives_cos2_one(self):
+        torch.manual_seed(3)
+        a = torch.randn(8)
+        t = torch.tensor([0.60] * 4 + [0.009] * 4)          # bins 3 and 0
+        g = torch.where(t > 0.5, 0.8, 0.0)
+        out = sc.centering_diagnostics(a, g * a, t, torch.ones(8))
+        self.assertEqual(len(out), 5 * (len(sc.T_BIN_EDGES) - 1))
+        self.assertAlmostEqual((out["sc_bin3_ta"] / out["sc_bin3_aa"]).item(), 0.8, places=5)
+        cos2 = out["sc_bin3_ta"] ** 2 / (out["sc_bin3_aa"] * out["sc_bin3_tt"])
+        self.assertAlmostEqual(cos2.item(), 1.0, places=5)
+        self.assertEqual(out["sc_bin0_ta"].item(), 0.0)
+        self.assertEqual(out["sc_bin5_n"].item(), 0.0)      # empty bins still reported
+
+    def test_grid_points_land_in_distinct_bins(self):
+        grid10 = [1.0, 0.960, 0.913, 0.858, 0.790, 0.707, 0.602, 0.465, 0.278, 0.009]
+        grid5 = [1.0, 0.901, 0.751, 0.503, 0.009]
+        for grid in (grid10, grid5):
+            bins = [sum(x >= e for e in sc.T_BIN_EDGES[1:]) for x in grid]
+            self.assertEqual(len(set(bins)), len(grid))
+
+
 class DiagnosticsTest(unittest.TestCase):
     def test_bins(self):
         out = sc.ess_diagnostics(torch.tensor([1.0, 3.0, 5.0]), torch.tensor([0.1, 0.7, 0.95]), torch.tensor([6, 6, 6]))

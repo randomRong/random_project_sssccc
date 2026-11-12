@@ -169,6 +169,34 @@ def centered_nft_mixing_weight(r: torch.Tensor, rho: torch.Tensor, bank_r: torch
     return r.float() - m_hat + 0.5, m_hat
 
 
+# One bin per point of the SD3 (shift 3) 10-step rollout grid; the 5-step grid points also
+# fall into distinct bins.
+T_BIN_EDGES = (0.0, 0.14, 0.37, 0.53, 0.65, 0.75, 0.82, 0.885, 0.935, 0.98, 1.01)
+
+
+def centering_diagnostics(a: torch.Tensor, a_centered: torch.Tensor, t: torch.Tensor,
+                          ess: torch.Tensor) -> Dict[str, torch.Tensor]:
+    """Per-noise-level sums for checking how far the centering is a pure time weighting.
+
+    a = 2r - 1 and a_centered = 2r~ - 1 per sample. Offline, per bin k:
+        slope g_k = ta / aa                 (least-squares fit a_centered = g a)
+        cos2_k    = ta^2 / (aa * tt)        (1: a_centered is exactly g(t) a)
+        ESS_k     = ess / n
+    Every key is always emitted, so ranks reduce identical key sets.
+    """
+
+    a, a_centered, t, ess = a.float(), a_centered.float(), t.float(), ess.float()
+    out = {}
+    for k in range(len(T_BIN_EDGES) - 1):
+        sel = ((t >= T_BIN_EDGES[k]) & (t < T_BIN_EDGES[k + 1])).float()
+        out[f"sc_bin{k}_n"] = sel.sum()
+        out[f"sc_bin{k}_ess"] = (ess * sel).sum()
+        out[f"sc_bin{k}_aa"] = (a * a * sel).sum()
+        out[f"sc_bin{k}_ta"] = (a_centered * a * sel).sum()
+        out[f"sc_bin{k}_tt"] = (a_centered * a_centered * sel).sum()
+    return out
+
+
 # --------------------------------------------------------------------------
 # Loss
 # --------------------------------------------------------------------------

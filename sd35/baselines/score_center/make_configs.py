@@ -241,6 +241,15 @@ def main():
     for m, c in fig3.items():
         c = curve(c, "geneval", world_size=args.curve_world_size, bsz=args.curve_bsz)
         written.append(write(f"curve_geneval5_{m}", c))
+    # 100-update versions of the five-step comparison, plus an alpha sweep of nft_sc
+    for alpha, tag in [(0.01, "_a0p01"), (1.0, "_a1")]:
+        fig3[f"nft_sc{tag}_cfg4"] = copy.deepcopy(fig3["nft_sc_cfg4"])
+        fig3[f"nft_sc{tag}_cfg4"]["score_center"]["alpha"] = alpha
+    for m, c in fig3.items():
+        c = copy.deepcopy(c)
+        c["training"]["max_train_steps"] = 100
+        c = curve(c, "geneval", world_size=args.curve_world_size, bsz=args.curve_bsz)
+        written.append(write(f"curve_geneval5u100_{m}", c))
     print("\n".join(written))
 
 

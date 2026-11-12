@@ -1,5 +1,5 @@
 diff --git a/scripts/train_nft_sd3.py b/scripts/train_nft_sd3.py
-index 9e5853c..53feabc 100644
+index 9e5853c..351bf46 100644
 --- a/scripts/train_nft_sd3.py
 +++ b/scripts/train_nft_sd3.py
 @@ -1248,8 +1248,31 @@ def main(_):
@@ -102,7 +102,7 @@ index 9e5853c..53feabc 100644
          del collated_samples["rewards"]
          del collated_samples["prompt_ids"]
  
-@@ -3964,8 +4041,70 @@ def main(_):
+@@ -3964,8 +4041,75 @@ def main(_):
                              unconditional_negative_loss.mean().detach()
                          )
  
@@ -138,6 +138,11 @@ index 9e5853c..53feabc 100644
 +                                + (1.0 - r_centered) * negative_loss / config.beta
 +                            )
 +                            policy_loss = (ori_policy_loss * config.train.adv_clip_max).mean()
++                            # Logging only: per-noise-level sums of a = 2r - 1 and its centered value.
++                            for sc_key, sc_value in score_center_ext.centering_diagnostics(
++                                2.0 * r.float() - 1.0, 2.0 * r_centered - 1.0, t, sc_ess
++                            ).items():
++                                loss_terms[sc_key] = sc_value.detach().to(device)
 +                        else:
 +                            sc_weight_i = sc_weights_all[sc_index]
 +                            sc_m_hat = score_center_ext.posterior_mean_weight(
