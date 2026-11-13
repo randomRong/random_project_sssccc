@@ -16,6 +16,7 @@ from baselines.diffusion_nft_sd35_v5.cfg_modes import (
     requires_old_unconditional,
     requires_old_cfg,
     rollout_guidance_scale,
+    rollout_guidance_scale_allowed,
     summarize_named_gradients,
     uses_condition_dropout,
     uses_dual_branch_objective,
@@ -65,6 +66,14 @@ class CFGModesTests(unittest.TestCase):
                     uses_dual_branch_objective(mode),
                     mode in {"cfg1_dual", "cfg4_dual_shifted_center"},
                 )
+
+    def test_rollout_guidance_override_only_for_cfg4_rollout(self):
+        self.assertTrue(rollout_guidance_scale_allowed("cfg4_rollout", 4.5))
+        self.assertTrue(rollout_guidance_scale_allowed("cfg4_rollout", 4.0))
+        self.assertFalse(rollout_guidance_scale_allowed("cfg4_rollout", 1.0))
+        self.assertTrue(rollout_guidance_scale_allowed("cfg1", 1.0))
+        self.assertFalse(rollout_guidance_scale_allowed("cfg1", 4.5))
+        self.assertFalse(rollout_guidance_scale_allowed("cfg4_shifted_center", 4.5))
 
     def test_cfg_scale_one_is_exactly_conditional(self):
         conditional = torch.tensor([[2.0, -3.0]])

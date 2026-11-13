@@ -12,12 +12,16 @@ Families
              --curve-bsz) with inline eval at CFG 1/4 every ~25 updates, for training
              curves (the released checkpoints carry no training logs): GenEval, OCR
              (Table-1 settings), PickScore, and curve_geneval5_* (Figure 3, 5-step).
+  curve14_*: curve_* GenEval/PickScore NFT-family runs with 14-step rollouts, rollout CFG 4.5
+             and inline eval at CFG 1/4.5.
 Methods
   nft_cfg1          NFT, CFG-1 rollouts (released objective)
   nft_cfg4          NFT trained directly on CFG-4 rollouts (cfg4_rollout, old center)
   guidancenft_cfg4  GuidanceNFT (learned v5 center), CFG-4 rollouts
   nft_sc_cfg4       NFT with the score-centered advantage (score_center.mode=nft), CFG-4 rollouts
   nft_sc_cfg1       nft_sc with CFG-1 rollouts
+  nft_cfg4p5        nft_cfg4 with rollout CFG 4.5 (rollout_guidance_scale)
+  nft_sc_cfg4p5     nft_sc_cfg4 with rollout CFG 4.5
   wfm_cfg4          uncentered reward-weighted FM (score_center.centering=false)
   sc_cfg4           score-centered weighted FM + m/2 reference penalty
   sc_cfg1           sc_cfg4 with CFG-1 rollouts
@@ -163,7 +167,7 @@ def _cadence(max_steps: int, steps_per_epoch: int, every: int) -> int:
     return max(ok)
 
 
-def curve(c: dict, task: str, *, world_size: int, bsz: int, every=25) -> dict:
+def curve(c: dict, task: str, *, world_size: int, bsz: int, every=25, eval_cfg=4.0) -> dict:
     """Paper-scale run with dense inline evaluation, for training curves.
 
     Only the parallel geometry, the evaluation block and the eval/save cadence differ
@@ -188,7 +192,7 @@ def curve(c: dict, task: str, *, world_size: int, bsz: int, every=25) -> dict:
     eval_steps = _cadence(t["max_train_steps"], t["gradient_steps_per_epoch"], every)
     # save_freq counts outer epochs, eval_freq counts policy updates.
     t.update(save_freq=eval_steps // t["gradient_steps_per_epoch"], eval_freq=eval_steps)
-    c["evaluation"].update(auto_submit=False, guidance_scales=[1.0, 4.0],
+    c["evaluation"].update(auto_submit=False, guidance_scales=[1.0, eval_cfg],
                            inline_max_samples=CURVE_EVAL_SAMPLES[c["evaluation"]["dataset"]],
                            inline_at_final=True)
     return c
@@ -250,6 +254,15 @@ def main():
         c["training"]["max_train_steps"] = 100
         c = curve(c, "geneval", world_size=args.curve_world_size, bsz=args.curve_bsz)
         written.append(write(f"curve_geneval5u100_{m}", c))
+    # 14-step rollouts at rollout CFG 4.5, evaluated at CFG 1 and 4.5
+    for task in ["geneval", "pickscore"]:
+        for m in ["nft_cfg1", "nft_cfg4", "nft_sc_cfg4"]:
+            c = copy.deepcopy(method(task, m))
+            c["sampling"]["rollout_steps"] = 14
+            if m != "nft_cfg1":
+                c["rollout_guidance_scale"] = 4.5
+            c = curve(c, task, world_size=args.curve_world_size, bsz=args.curve_bsz, eval_cfg=4.5)
+            written.append(write(f"curve14_{task}_{m.replace('cfg4', 'cfg4p5')}", c))
     print("\n".join(written))
 
 

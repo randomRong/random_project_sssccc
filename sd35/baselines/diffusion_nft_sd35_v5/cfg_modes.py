@@ -45,6 +45,7 @@ __all__ = [
     "requires_old_unconditional",
     "requires_old_cfg",
     "rollout_guidance_scale",
+    "rollout_guidance_scale_allowed",
     "summarize_named_gradients",
     "uses_condition_dropout",
     "uses_dual_branch_objective",
@@ -65,6 +66,18 @@ def rollout_guidance_scale(mode: str) -> float:
     """Return the rollout CFG scale selected by ``mode`` (one or four)."""
 
     return _ROLLOUT_GUIDANCE_SCALES[validate_cfg_mode(mode)]
+
+
+def rollout_guidance_scale_allowed(mode: str, scale: float) -> bool:
+    """Whether ``scale`` is a valid rollout CFG scale for ``mode``.
+
+    cfg4_rollout uses guidance only to sample, so any scale above one is accepted;
+    the other modes are tied to their default scale.
+    """
+
+    if validate_cfg_mode(mode) == "cfg4_rollout":
+        return float(scale) > 1.0
+    return float(scale) == rollout_guidance_scale(mode)
 
 
 def uses_condition_dropout(mode: str) -> bool:

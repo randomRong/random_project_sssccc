@@ -1,8 +1,25 @@
 diff --git a/scripts/train_nft_sd3.py b/scripts/train_nft_sd3.py
-index 9e5853c..1d992b6 100644
+index 9e5853c..f6f726d 100644
 --- a/scripts/train_nft_sd3.py
 +++ b/scripts/train_nft_sd3.py
-@@ -1248,8 +1248,35 @@ def main(_):
+@@ -1140,11 +1140,12 @@ def main(_):
+     cfg_mode = str(getattr(config, "cfg_mode", "cfg1"))
+     if cfg_modes_extension is not None:
+         cfg_mode = cfg_modes_extension.validate_cfg_mode(cfg_mode)
+-        expected_rollout_guidance = cfg_modes_extension.rollout_guidance_scale(cfg_mode)
+-        if float(config.sample.guidance_scale) != expected_rollout_guidance:
++        if not cfg_modes_extension.rollout_guidance_scale_allowed(
++            cfg_mode, config.sample.guidance_scale
++        ):
+             raise ValueError(
+-                f"cfg_mode={cfg_mode!r} requires sample.guidance_scale="
+-                f"{expected_rollout_guidance}, got {config.sample.guidance_scale}"
++                f"cfg_mode={cfg_mode!r} does not allow sample.guidance_scale="
++                f"{config.sample.guidance_scale}"
+             )
+         cfg_condition_dropout = cfg_modes_extension.uses_condition_dropout(
+             cfg_mode
+@@ -1248,8 +1249,35 @@ def main(_):
          )
      if cfg_mode == "cfg1_dual" and v5flow_is_enabled:
          raise ValueError("cfg1_dual is old-centered and cannot use v5flow")
@@ -38,7 +55,35 @@ index 9e5853c..1d992b6 100644
      else:
          training_method = "old_center"
  
-@@ -3177,6 +3204,10 @@ def main(_):
+@@ -1745,21 +1773,21 @@ def main(_):
+                     checkpoint_cfg_mode = cfg_modes_extension.validate_cfg_mode(
+                         checkpoint_cfg_mode
+                     )
+-                    marker_expected_guidance = (
+-                        cfg_modes_extension.rollout_guidance_scale(
+-                            checkpoint_cfg_mode
++                    marker_guidance_ok = (
++                        cfg_modes_extension.rollout_guidance_scale_allowed(
++                            checkpoint_cfg_mode, checkpoint_guidance_scale
+                         )
+                     )
+                 elif checkpoint_cfg_mode == "cfg1":
+-                    marker_expected_guidance = 1.0
++                    marker_guidance_ok = checkpoint_guidance_scale == 1.0
+                 else:
+                     raise ValueError(
+                         "CFG4 checkpoint requires the repository-local CFG extension"
+                     )
+-                if checkpoint_guidance_scale != marker_expected_guidance:
++                if not marker_guidance_ok:
+                     raise ValueError(
+                         "Checkpoint rollout guidance disagrees with cfg_mode: "
+-                        f"{checkpoint_guidance_scale} != {marker_expected_guidance}"
++                        f"{checkpoint_guidance_scale} for {checkpoint_cfg_mode!r}"
+                     )
+             else:
+                 checkpoint_cfg_mode = "cfg1"
+@@ -3177,6 +3205,10 @@ def main(_):
          else:
              avg_rewards_all = gathered_rewards_dict["avg"]
              advantages = (avg_rewards_all - avg_rewards_all.mean()) / (avg_rewards_all.std() + 1e-4)
@@ -49,7 +94,7 @@ index 9e5853c..1d992b6 100644
          # Distribute advantages back to processes
          samples_per_gpu = collated_samples["timesteps"].shape[0]
          if advantages.ndim == 1:
-@@ -3192,6 +3223,56 @@ def main(_):
+@@ -3192,6 +3224,56 @@ def main(_):
          if is_main_process(rank):
              logger.info(f"Advantages mean: {collated_samples['advantages'].abs().mean().item()}")
  
@@ -106,7 +151,7 @@ index 9e5853c..1d992b6 100644
          del collated_samples["rewards"]
          del collated_samples["prompt_ids"]
  
-@@ -3964,8 +4045,75 @@ def main(_):
+@@ -3964,8 +4046,75 @@ def main(_):
                              unconditional_negative_loss.mean().detach()
                          )
  

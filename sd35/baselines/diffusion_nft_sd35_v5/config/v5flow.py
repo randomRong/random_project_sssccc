@@ -76,11 +76,13 @@ _TOP_LEVEL_KEYS = {
     "v5flow",
     "evaluation",
     "score_center",
+    "rollout_guidance_scale",
 }
 _OPTIONAL_TOP_LEVEL_KEYS = {
     "cfg_mode",
     "cfg_unconditional_source",
     "score_center",
+    "rollout_guidance_scale",
 }
 _SCORE_CENTER_KEYS = {
     "enabled",
@@ -314,6 +316,16 @@ def get_config(config_path: str = "v5flow.json"):
         "cfg_unconditional_source",
         _CFG_UNCONDITIONAL_SOURCES,
     )
+    # Rollout CFG scale; only cfg4_rollout may override the default of 4.
+    rollout_guidance_scale = 1.0 if cfg_mode in {"cfg1", "cfg1_dual", "cfg1_dropout"} else 4.0
+    if "rollout_guidance_scale" in settings:
+        if cfg_mode != "cfg4_rollout":
+            raise ValueError("rollout_guidance_scale requires cfg_mode 'cfg4_rollout'")
+        rollout_guidance_scale = _require_finite(
+            settings["rollout_guidance_scale"], "rollout_guidance_scale", positive=True
+        )
+        if rollout_guidance_scale <= 1.0:
+            raise ValueError("rollout_guidance_scale must be greater than 1")
 
     reward_fn = _require_mapping(settings["reward_fn"], "reward_fn")
     if not reward_fn:
@@ -452,9 +464,7 @@ def get_config(config_path: str = "v5flow.json"):
         )
     config.sample.num_steps = rollout_steps
     config.sample.eval_num_steps = eval_steps
-    config.sample.guidance_scale = (
-        1.0 if cfg_mode in {"cfg1", "cfg1_dual", "cfg1_dropout"} else 4.0
-    )
+    config.sample.guidance_scale = rollout_guidance_scale
     config.sample.test_batch_size = test_batch_size
     config.resolution = resolution
     config.max_train_steps = max_train_steps
@@ -533,6 +543,8 @@ def get_config(config_path: str = "v5flow.json"):
     )
     config.v5flow = ml_collections.ConfigDict(v5_settings)
     config.v5flow.enabled = _require_bool(v5_settings["enabled"], "v5flow.enabled")
+    if rollout_guidance_scale not in {1.0, 4.0} and config.v5flow.enabled:
+        raise ValueError("v5flow requires the default rollout_guidance_scale of 4")
     config.v5flow.use_ema = _require_bool(v5_settings["use_ema"], "v5flow.use_ema")
     config.v5flow.center = _require_choice(
         v5_settings["center"], "v5flow.center", {"v5", "old"}
@@ -922,8 +934,8 @@ def get_config(config_path: str = "v5flow.json"):
             f"evaluation.guidance_scales[{index}]",
             positive=True,
         )
-        if guidance_scale not in {1.0, 4.0}:
-            raise ValueError("evaluation.guidance_scales entries must be 1.0 or 4.0")
+        if guidance_scale < 1.0:
+            raise ValueError("evaluation.guidance_scales entries must be at least 1.0")
         if guidance_scale in normalized_guidance_scales:
             raise ValueError("evaluation.guidance_scales must not contain duplicates")
         normalized_guidance_scales.append(guidance_scale)

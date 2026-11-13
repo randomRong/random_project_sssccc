@@ -26,6 +26,7 @@ from safetensors.torch import load_file as load_safetensors
 
 from baselines.diffusion_nft_sd35_v5.cfg_modes import (
     rollout_guidance_scale as cfg_rollout_guidance_scale,
+    rollout_guidance_scale_allowed as cfg_rollout_guidance_scale_allowed,
     validate_cfg_mode,
 )
 
@@ -117,12 +118,13 @@ def validate_checkpoint_cfg_marker(
                 raise ValueError(
                     f"Checkpoint completion marker has invalid cfg_mode: {raw_mode!r}"
                 ) from error
-            expected_scale = cfg_rollout_guidance_scale(cfg_mode)
+            expected_scale = None
         raw_scale = marker["rollout_guidance_scale"]
         if (
             isinstance(raw_scale, bool)
             or not isinstance(raw_scale, (int, float))
-            or float(raw_scale) != expected_scale
+            or (float(raw_scale) != expected_scale if expected_scale is not None
+                else not cfg_rollout_guidance_scale_allowed(cfg_mode, raw_scale))
         ):
             raise ValueError(
                 "Checkpoint completion marker rollout guidance disagrees with cfg_mode: "

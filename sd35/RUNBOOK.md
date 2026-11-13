@@ -76,6 +76,10 @@ Rough times on 4×H100 (A100: ×1.7–2):
 Short five-step runs (100 updates, about 7–10 h each on 4×A100):
 `curve_geneval5u100_{nft_cfg4, nft_sc_cfg4, guidancenft_cfg4, analytic_cfg4, nft_cfg1}` and
 `curve_geneval5u100_nft_sc_{a0p01, a1}_cfg4` (alpha = 0.01 and 1).
+14-step rollouts at rollout CFG 4.5, evaluated at CFG 1 and 4.5 (`rollout_guidance_scale: 4.5`,
+only valid with `cfg_mode: cfg4_rollout`):
+`curve14_{geneval,pickscore}_{nft_cfg1, nft_cfg4p5, nft_sc_cfg4p5}` (GenEval 200 updates, PickScore 100).
+On 4×A100 a 14-step update takes roughly 1.4× a 10-step one (10-step GenEval: about 8.5 min).
 The `full_*`, `small_*`, `const_*`, `*_sc_cfg*` and `*_wfm_*` configs are not part of these runs.
 
 ```bash
