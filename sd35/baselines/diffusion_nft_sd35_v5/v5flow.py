@@ -354,11 +354,11 @@ def validate_v5flow_config(config) -> bool:
             "v5 center must not be combined with an analytic old-CFG center or "
             "the cfg1_dual/cfg1_dropout objectives"
         )
-    expected_guidance_scale = cfg_rollout_guidance_scale(cfg_mode)
-    if float(config.sample.guidance_scale) != expected_guidance_scale:
+    if not cfg_rollout_guidance_scale_allowed(cfg_mode, config.sample.guidance_scale):
         raise ValueError(
             f"v5flow cfg_mode={cfg_mode!r} requires sample.guidance_scale="
-            f"{expected_guidance_scale}"
+            f"{cfg_rollout_guidance_scale(cfg_mode)} (cfg4_rollout: any scale above 1); "
+            f"got {config.sample.guidance_scale}"
         )
     if (
         cfg_unconditional_source == "pretrained_base"

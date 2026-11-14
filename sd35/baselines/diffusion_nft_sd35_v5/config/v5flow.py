@@ -543,8 +543,6 @@ def get_config(config_path: str = "v5flow.json"):
     )
     config.v5flow = ml_collections.ConfigDict(v5_settings)
     config.v5flow.enabled = _require_bool(v5_settings["enabled"], "v5flow.enabled")
-    if rollout_guidance_scale not in {1.0, 4.0} and config.v5flow.enabled:
-        raise ValueError("v5flow requires the default rollout_guidance_scale of 4")
     config.v5flow.use_ema = _require_bool(v5_settings["use_ema"], "v5flow.use_ema")
     config.v5flow.center = _require_choice(
         v5_settings["center"], "v5flow.center", {"v5", "old"}

@@ -22,6 +22,7 @@ Methods
   nft_sc_cfg1       nft_sc with CFG-1 rollouts
   nft_cfg4p5        nft_cfg4 with rollout CFG 4.5 (rollout_guidance_scale)
   nft_sc_cfg4p5     nft_sc_cfg4 with rollout CFG 4.5
+  guidancenft_cfg4p5 guidancenft_cfg4 with rollout CFG 4.5
   wfm_cfg4          uncentered reward-weighted FM (score_center.centering=false)
   sc_cfg4           score-centered weighted FM + m/2 reference penalty
   sc_cfg1           sc_cfg4 with CFG-1 rollouts
@@ -256,13 +257,15 @@ def main():
         written.append(write(f"curve_geneval5u100_{m}", c))
     # 14-step rollouts at rollout CFG 4.5, evaluated at CFG 1 and 4.5
     for task in ["geneval", "pickscore"]:
-        for m in ["nft_cfg1", "nft_cfg4", "nft_sc_cfg4"]:
+        for m in ["nft_cfg1", "nft_cfg4", "nft_sc_cfg4", "guidancenft_cfg4"]:
             c = copy.deepcopy(method(task, m))
             c["sampling"]["rollout_steps"] = 14
             if m != "nft_cfg1":
                 c["rollout_guidance_scale"] = 4.5
-            c = curve(c, task, world_size=args.curve_world_size, bsz=args.curve_bsz, eval_cfg=4.5)
-            written.append(write(f"curve14_{task}_{m.replace('cfg4', 'cfg4p5')}", c))
+            name = f"curve14_{task}_{m.replace('cfg4', 'cfg4p5')}"
+            written.append(write(name, curve(c, task, world_size=args.curve_world_size, bsz=args.curve_bsz, eval_cfg=4.5)))
+            if m == "guidancenft_cfg4":  # 8-GPU layout of the slowest run, same samples per update
+                written.append(write(f"{name}_ws8", curve(c, task, world_size=8, bsz=args.curve_bsz, eval_cfg=4.5)))
     print("\n".join(written))
 
 
