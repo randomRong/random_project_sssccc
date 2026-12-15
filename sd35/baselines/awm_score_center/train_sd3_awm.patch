@@ -1,0 +1,143 @@
+diff --git a/advantage_weighted_matching/scripts/train_sd3_awm.py b/advantage_weighted_matching/scripts/train_sd3_awm.py
+index c58231b..ab33b47 100644
+--- a/advantage_weighted_matching/scripts/train_sd3_awm.py
++++ b/advantage_weighted_matching/scripts/train_sd3_awm.py
+@@ -46,6 +46,7 @@ from peft.utils import get_peft_model_state_dict
+ import random
+ from torch.utils.data import Dataset, DataLoader, Sampler
+ from flow_grpo.ema import EMAModuleWrapper
++from flow_grpo import score_center_awm
+ from torch.optim.lr_scheduler import CosineAnnealingLR, ConstantLR, SequentialLR
+ 
+ tqdm = partial(tqdm.tqdm, dynamic_ncols=True)
+@@ -345,6 +346,9 @@ def logit_normal_shifted_sampler(shape, m=0.0, s=1.0, shift=3.0, device='cpu'):
+     
+ 
+ def eval(pipeline, test_dataloader, text_encoders, tokenizers, config, accelerator, global_step, reward_fn, executor, autocast, ema, transformer_trainable_parameters, log_metrics):
++    if os.environ.get("AWM_EVAL_EMPTY_CACHE") == "1":
++        # Local change (40GB GPUs): release cached blocks left by training before eval sampling; no numerical effect.
++        gc.collect(); torch.cuda.empty_cache()
+     neg_prompt_embed, neg_pooled_prompt_embed = compute_text_embeddings([""], text_encoders, tokenizers, max_sequence_length=128, device=accelerator.device)
+ 
+     sample_neg_prompt_embeds = neg_prompt_embed.repeat(config.sample.test_batch_size, 1, 1)
+@@ -658,6 +662,10 @@ def initialize_pipeline(config, accelerator):
+             pipeline.transformer = get_peft_model(pipeline.transformer, transformer_lora_config)
+     
+     transformer = pipeline.transformer
++    if os.environ.get("AWM_GRAD_CKPT") == "1":
++        # Local change (40GB GPUs): recompute activations in backward; gradients are unchanged.
++        (transformer.base_model.model if hasattr(transformer, "base_model") else transformer).enable_gradient_checkpointing()
++        logger.info("Gradient checkpointing enabled (AWM_GRAD_CKPT=1)")
+     transformer_trainable_parameters = list(filter(lambda p: p.requires_grad, transformer.parameters()))
+     ema = EMAModuleWrapper(transformer_trainable_parameters, decay=config.train.ema_decay, update_step_interval=config.train.ema_update_step_interval, device=accelerator.device)
+ 
+@@ -680,6 +688,10 @@ def initialize_pipeline(config, accelerator):
+ def main(_):
+     # basic Accelerate and logging setup
+     config = FLAGS.config
++    if os.environ.get("AWM_LORA_PATH"):
++        # Local change: ml_collections cannot override a None field from the CLI, so eval-only runs
++        # pass the checkpoint adapter path via env. Unset -> original behaviour.
++        config.train.lora_path = os.environ["AWM_LORA_PATH"]
+     share_prompt_noise = config.train.get("share_prompt_training_noise", False)
+     if share_prompt_noise and config.time_type not in DISCRETE_TIME_TYPES:
+         raise ValueError("share_prompt_training_noise requires a discrete time_type")
+@@ -896,6 +908,13 @@ def main(_):
+     # for some reason, autocast is necessary for non-lora training but for lora training it isn't necessary and it uses
+     # more memory
+     autocast = contextlib.nullcontext if config.use_lora else accelerator.autocast
++    # Local change: score centering (flow_grpo/score_center_awm.py); off unless AWM_SC=1.
++    sc_enabled, sc_mode, sc_alpha = score_center_awm.settings()
++    if sc_enabled:
++        if not config.per_prompt_stat_tracking or config.train.loss_type != 'exp_first':
++            raise ValueError('AWM_SC requires per_prompt_stat_tracking and loss_type=exp_first')
++        if accelerator.is_main_process:
++            print(f'[score_center] enabled mode={sc_mode} alpha={sc_alpha}')
+     # autocast = accelerator.autocast
+ 
+     # Prepare everything with our `accelerator`.
+@@ -925,7 +944,9 @@ def main(_):
+ 
+     # executor to perform callbacks asynchronously. this is beneficial for the llava callbacks which makes a request to a
+     # remote server running llava inference.
+-    executor = futures.ThreadPoolExecutor(max_workers=8)
++    # Local change: AWM_REWARD_WORKERS=1 serialises in-process reward calls (PaddleOCR is not thread-safe;
++    # concurrent calls segfaulted). Unset -> original 8 workers.
++    executor = futures.ThreadPoolExecutor(max_workers=int(os.environ.get("AWM_REWARD_WORKERS", "8")))
+ 
+     # Train!
+     samples_per_epoch = (
+@@ -967,6 +988,16 @@ def main(_):
+         logger.warning("lora_path is a weight-only warm start; optimizer, EMA and progress start fresh")
+     train_iter = None if logical else iter(train_dataloader)
+ 
++    if os.environ.get("AWM_EVAL_ONLY") == "1":
++        # Local change: evaluate the loaded weights (train.lora_path) once and exit; used to score finished
++        # checkpoints at another inference CFG. Training code below is untouched.
++        eval(pipeline, test_dataloader, text_encoders, tokenizers, config, accelerator,
++             global_step, eval_reward_fn, executor, autocast, ema, transformer_trainable_parameters, log_metrics)
++        accelerator.wait_for_everyone()
++        if accelerator.is_main_process:
++            wandb.finish()
++        return
++
+     for epoch in range(first_epoch, config.num_epochs):
+         epoch_start_time = time.time()
+         
+@@ -1186,6 +1217,24 @@ def main(_):
+         if accelerator.is_local_main_process:
+             print("advantages: ", samples["advantages"].abs().mean())
+ 
++        if sc_enabled:
++            # Local change (score centering): global bank of final clean latents, per-prompt
++            # group index and scaled advantages, all in canonical order. Local rows carry their
++            # global index through shuffle/rebatch.
++            sc_clean = accelerator.gather(samples["next_latents"][:, -1].contiguous())
++            sc_bank = layout.canonical(sc_clean) if logical else sc_clean
++            del sc_clean
++            sc_group_index = score_center_awm.build_group_index(prompts).to(accelerator.device)
++            sc_adv = advantages.reshape(len(prompts), -1)[:, 0].to(accelerator.device)
++            sc_adv = torch.clamp(sc_adv, -config.train.adv_clip_max, config.train.adv_clip_max)
++            if config.train.advantage_max is not None:
++                sc_adv = sc_adv / config.train.adv_clip_max * config.train.advantage_max
++            sc_gidx = torch.arange(len(prompts), device=accelerator.device)
++            samples["sc_global_index"] = (
++                layout.local(sc_gidx) if logical else
++                sc_gidx.reshape(accelerator.num_processes, -1)[accelerator.process_index])
++            assert len(samples["sc_global_index"]) == len(samples["advantages"])
++
+         if share_prompt_noise:
+             # Match the advantage group's decoded text, including repeated
+             # prompts across rollout rounds. Carry keys through shuffle/rebatch.
+@@ -1531,6 +1580,31 @@ def main(_):
+ 
+                 if config.train.loss_type == 'exp_first':
+                     advantages = advantages.unsqueeze(0).repeat(config.train.train_timesteps, 1).view(-1)
++                if sc_enabled:
++                    # Local change (score centering): A -> A - sg(m_hat(x_t, t, c)) per training row.
++                    # Rows are ordered timestep-major (tt * B + b), matching log_probs.view(-1).
++                    sc_local = sample["sc_global_index"]
++                    if i == 0 and not torch.equal(sc_bank[sc_local], sample["clean_latents"][:len(sc_local)]):
++                        raise RuntimeError("score_center bank does not match local clean latents")
++                    sc_members = sc_group_index[sc_local.repeat(config.train.train_timesteps)]
++                    sc_mask = sc_members >= 0
++                    sc_safe = sc_members.clamp_min(0)
++                    sc_t = timesteps.reshape(-1)
++                    sc_bank_rows = sc_bank[sc_safe]
++                    sc_rho, sc_ess = score_center_awm.posterior(
++                        noised_latents, sc_t, sc_bank_rows, sc_mask,
++                        temperature=sc_alpha * noised_latents[0].numel())
++                    sc_g = (score_center_awm.matching_weights(
++                                model_output, noised_latents, sc_t, sc_bank_rows,
++                                config.train.weighting, getattr(config.train, "ghuber_power", 1.0))
++                            if sc_mode == "ghuber" else None)
++                    del sc_bank_rows
++                    advantages, sc_m_hat = score_center_awm.centered_advantages(
++                        advantages, sc_rho, sc_adv[sc_safe], sc_mode, sc_g)
++                    info["sc_ess_mean"].append(sc_ess.mean().float())
++                    info["sc_ess_collapsed_fraction"].append((sc_ess < 1.5).float().mean())
++                    info["sc_m_hat_abs_mean"].append(sc_m_hat.abs().mean().float())
++                    info["sc_centered_adv_abs_mean"].append(advantages.abs().mean().float())
+                 unclipped_loss = -advantages * ratio
+                 clipped_loss = -advantages * torch.clamp(
+                     ratio,
